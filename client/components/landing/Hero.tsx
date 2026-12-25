@@ -18,20 +18,20 @@ export function Hero() {
         </p>
         <div className="flex animate-rise flex-wrap items-center gap-4 [animation-delay:.3s]">
           <Link
-            href="/signin"
+            href="/dashboard"
             className="relative overflow-hidden rounded-full bg-gold px-8 py-4 text-base font-semibold text-cream no-underline shadow-[0_10px_24px_rgba(181,137,0,.35)] transition-all duration-250 hover:-translate-y-0.5 hover:shadow-[0_12px_32px_rgba(181,137,0,.5)] after:absolute after:top-0 after:left-0 after:h-full after:w-[45%] after:animate-sheen after:bg-[linear-gradient(90deg,transparent,rgba(255,255,255,.35),transparent)] after:content-['']"
           >
-            Start free
+            Open the demo
           </Link>
           <Link
-            href="/signin"
+            href="#how"
             className="rounded-full border-[1.5px] border-navy/25 px-[30px] py-[15px] text-base font-semibold text-navy no-underline transition-all duration-250 hover:bg-navy/6"
           >
-            See a demo
+            How it works
           </Link>
         </div>
         <div className="mt-[26px] animate-rise text-[13.5px] text-muted [animation-delay:.4s]">
-          Free for students · No credit card required
+          Showcase demo · Runs locally with Docker · No account needed
         </div>
       </div>
 

@@ -1,0 +1,55 @@
+# Everything runs on your machine. Ports bind to 127.0.0.1 only: there is no
+# login, so nothing here should be reachable from your network.
+name: wisexpense
+
+services:
+  # Go gRPC API: SimpleFIN sync, SQLite storage, insights.
+  server:
+    build: ./server
+    image: wisexpense-server:local
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - wisexpense-data:/data
+    ports:
+      - "127.0.0.1:${GRPC_PORT:-50051}:50051"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/wisexpense", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+  # Browser UI for calling the gRPC API by hand: http://localhost:8080
+  grpcui:
+    image: fullstorydev/grpcui:latest
+    command: ["-plaintext", "-bind", "0.0.0.0", "-port", "8080", "server:50051"]
+    ports:
+      - "127.0.0.1:${GRPCUI_PORT:-8080}:8080"
+    depends_on:
+      server:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Showcase website with sample data: http://localhost:3000
+  web:
+    build: ./client
+    image: wisexpense-web:local
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    restart: unless-stopped
+
+  # Command-line client: docker compose run --rm cli insights
+  cli:
+    build: ./server
+    image: wisexpense-server:local
+    profiles: ["cli"]
+    entrypoint: ["/usr/local/bin/wisexpense", "-addr", "server:50051"]
+    depends_on:
+      server:
+        condition: service_healthy
+
+volumes:
+  wisexpense-data:

@@ -31,6 +31,10 @@ export default function DashboardPage() {
 
   return (
     <div className="min-h-screen bg-cream">
+      <div className="bg-sand px-11 py-2 text-center text-[12.5px] font-semibold text-navy">
+        Showcase demo · sample data only. Your real numbers come from the local
+        Go backend — see the README.
+      </div>
       <DashboardTopBar tab={tab} onTabChange={selectTab} initial={initial} />
 
       {tab === "overview" ? (

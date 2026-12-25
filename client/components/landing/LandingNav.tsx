@@ -13,16 +13,10 @@ export function LandingNav() {
           How it works
         </a>
         <Link
-          href="/signin"
-          className="font-semibold text-navy no-underline"
-        >
-          Sign in
-        </Link>
-        <Link
-          href="/signin"
+          href="/dashboard"
           className="rounded-full bg-navy px-[22px] py-[11px] text-sm font-semibold text-cream no-underline transition-all duration-250 hover:-translate-y-px hover:shadow-[0_6px_18px_rgba(12,35,64,.25)]"
         >
-          Get started
+          Open the demo
         </Link>
       </div>
     </nav>

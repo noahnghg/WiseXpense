@@ -1,0 +1,214 @@
+syntax = "proto3";
+
+package wisexpense.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/noahnghg/WiseXpense/server/gen/wisexpense/v1;wisexpensev1";
+
+// WiseXpense is the single local service: it syncs bank data from SimpleFIN,
+// stores it in SQLite, and narrates it back as insights.
+//
+// Money is always an integer number of cents, negative for outflows.
+service WiseXpense {
+  // Mode (demo or live), last sync time, and whether AI insights are on.
+  rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
+  // Pulls the latest accounts and transactions from SimpleFIN.
+  rpc Sync(SyncRequest) returns (SyncResponse);
+  rpc ListAccounts(ListAccountsRequest) returns (ListAccountsResponse);
+  rpc ListTransactions(ListTransactionsRequest) returns (ListTransactionsResponse);
+  // Spend by category for one calendar month.
+  rpc GetSpendingSummary(GetSpendingSummaryRequest) returns (GetSpendingSummaryResponse);
+  // A handful of plain-language observations about recent spending.
+  rpc GetInsights(GetInsightsRequest) returns (GetInsightsResponse);
+  // Free-form question answered from your own transactions. Needs an API key.
+  rpc Ask(AskRequest) returns (AskResponse);
+  // Cleans merchant names and categorizes transactions with Claude. Runs after
+  // every sync on its own; call it to retry or to relabel everything.
+  rpc Enrich(EnrichRequest) returns (EnrichResponse);
+  // Your correction: every transaction from this merchant gets this category,
+  // now and on future syncs. Also used as an example for Claude.
+  rpc SetMerchantCategory(SetMerchantCategoryRequest) returns (SetMerchantCategoryResponse);
+  // Subscriptions and bills found by looking for regular repeat charges.
+  rpc ListRecurring(ListRecurringRequest) returns (ListRecurringResponse);
+}
+
+enum Mode {
+  MODE_UNSPECIFIED = 0;
+  // No SimpleFIN credentials: the server serves seeded sample data.
+  MODE_DEMO = 1;
+  // Connected to a real SimpleFIN account.
+  MODE_LIVE = 2;
+}
+
+message GetStatusRequest {}
+
+message GetStatusResponse {
+  Mode mode = 1;
+  google.protobuf.Timestamp last_sync = 2;
+  bool ai_enabled = 3;
+  string ai_model = 4;
+  int32 account_count = 5;
+  int32 transaction_count = 6;
+  // Transactions labelled by Claude or by you rather than keyword rules.
+  int32 ai_labeled_count = 7;
+  // Merchants still waiting for Claude.
+  int32 pending_merchants = 8;
+}
+
+message SyncRequest {
+  // How far back to fetch. Defaults to everything since the last sync plus
+  // a week, or 89 days the first time (SimpleFIN caps at 90).
+  int32 days = 1;
+}
+
+message SyncResponse {
+  int32 accounts = 1;
+  int32 transactions = 2;
+  // Non-fatal messages SimpleFIN returned (e.g. a bank needing re-auth).
+  repeated string warnings = 3;
+}
+
+message Account {
+  string id = 1;
+  string name = 2;
+  string institution = 3;
+  string currency = 4;
+  int64 balance_cents = 5;
+  int64 available_cents = 6;
+  google.protobuf.Timestamp balance_date = 7;
+}
+
+message ListAccountsRequest {}
+
+message ListAccountsResponse {
+  repeated Account accounts = 1;
+}
+
+message Transaction {
+  string id = 1;
+  string account_id = 2;
+  google.protobuf.Timestamp posted = 3;
+  int64 amount_cents = 4;
+  // Raw text from the bank.
+  string description = 5;
+  string category = 6;
+  // Cleaned-up name, e.g. "SQ *BLUE BOTTLE #12" -> "Blue Bottle Coffee".
+  string merchant = 7;
+  // Who chose the category: "rules", "claude" or "user".
+  string category_source = 8;
+}
+
+message ListTransactionsRequest {
+  // Only transactions from the last N days. Defaults to 30.
+  int32 days = 1;
+  // Optional filter.
+  string account_id = 2;
+  // Optional filter, matched case-insensitively.
+  string category = 3;
+  // Defaults to 100.
+  int32 limit = 4;
+}
+
+message ListTransactionsResponse {
+  repeated Transaction transactions = 1;
+}
+
+message CategorySpend {
+  string category = 1;
+  // Positive number: money spent in the category.
+  int64 spent_cents = 2;
+  int32 count = 3;
+}
+
+message GetSpendingSummaryRequest {
+  // "YYYY-MM". Defaults to the current month.
+  string month = 1;
+}
+
+message GetSpendingSummaryResponse {
+  string month = 1;
+  int64 income_cents = 2;
+  int64 spent_cents = 3;
+  repeated CategorySpend categories = 4;
+}
+
+enum Tone {
+  TONE_UNSPECIFIED = 0;
+  TONE_POSITIVE = 1;
+  TONE_CAUTION = 2;
+  TONE_ALERT = 3;
+}
+
+message Insight {
+  string title = 1;
+  string body = 2;
+  Tone tone = 3;
+}
+
+message GetInsightsRequest {}
+
+message GetInsightsResponse {
+  repeated Insight insights = 1;
+  // "claude" when written by the model, "rules" for the built-in fallback.
+  string source = 2;
+}
+
+message AskRequest {
+  string question = 1;
+}
+
+message AskResponse {
+  string answer = 1;
+}
+
+message EnrichRequest {
+  // Relabel every merchant, not only new ones. Your corrections are kept.
+  bool redo = 1;
+}
+
+message EnrichResponse {
+  // Merchants Claude labelled in this run.
+  int32 labeled = 1;
+  // Merchants left for next time (the run is capped to bound cost).
+  int32 pending = 2;
+  // Transactions whose merchant or category changed.
+  int32 transactions_updated = 3;
+}
+
+message SetMerchantCategoryRequest {
+  // Merchant name as shown in transactions, or the raw description.
+  string merchant = 1;
+  string category = 2;
+}
+
+message SetMerchantCategoryResponse {
+  int32 transactions_updated = 1;
+}
+
+message ListRecurringRequest {}
+
+enum Cadence {
+  CADENCE_UNSPECIFIED = 0;
+  CADENCE_WEEKLY = 1;
+  CADENCE_BIWEEKLY = 2;
+  CADENCE_MONTHLY = 3;
+}
+
+message RecurringCharge {
+  string merchant = 1;
+  string category = 2;
+  Cadence cadence = 3;
+  // Typical charge, positive.
+  int64 amount_cents = 4;
+  // What it costs per month at this cadence.
+  int64 monthly_cents = 5;
+  int32 occurrences = 6;
+  google.protobuf.Timestamp last_charged = 7;
+  google.protobuf.Timestamp next_expected = 8;
+}
+
+message ListRecurringResponse {
+  repeated RecurringCharge charges = 1;
+  int64 monthly_total_cents = 2;
+}

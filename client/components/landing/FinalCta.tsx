@@ -19,11 +19,11 @@ export function FinalCta() {
           their life than reconcile it.
         </p>
         <Link
-          href="/signin"
+          href="/dashboard"
           data-reveal
           className="reveal-hidden inline-block rounded-full bg-sand px-[38px] py-[17px] text-[16.5px] font-bold text-navy no-underline transition-all duration-250 hover:-translate-y-0.5 hover:shadow-[0_12px_30px_rgba(233,196,106,.35)]"
         >
-          Create your account
+          Explore the demo
         </Link>
       </div>
 
