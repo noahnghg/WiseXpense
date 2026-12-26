@@ -10,7 +10,7 @@ import (
 
 // Version marks how labels were produced. Bump it when the prompt or the
 // category list changes and every model label is redone on the next run.
-const Version = 1
+const Version = 2
 
 const (
 	batchSize = 40  // merchants per model call

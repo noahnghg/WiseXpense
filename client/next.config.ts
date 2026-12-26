@@ -1,8 +1,9 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  // Self-contained server bundle for the Docker image.
-  output: "standalone",
+  // Plain files in out/: the Go server hosts the private app, and Vercel the
+  // public showcase. Neither needs a Node server.
+  output: "export",
 };
 
 export default nextConfig;

@@ -13,8 +13,8 @@ type rule struct {
 var rules = []rule{
 	{"Transfer", []string{"transfer", "zelle", "venmo", "autopay", "payment thank you", "credit card payment", "crcardpmt", "card pmt"}},
 	{"Income", []string{"payroll", "paycheck", "direct dep", "salary", "deposit"}},
-	{"Housing", []string{"rent", "mortgage", "property mgmt", "hoa"}},
-	{"Utilities", []string{"hydro", "pg&e", "electric", "water", "gas co", "internet", "comcast", "rogers", "bell", "telus", "verizon", "at&t", "t-mobile"}},
+	{"Housing", []string{"rent ", "mortgage", "property mgmt", "hoa"}},
+	{"Utilities", []string{"hydro", "pg&e", "electric", "water", "gas co", "internet", "comcast", "rogers", "bell canada", "bell mobility", "telus", "verizon", "at&t", "t-mobile"}},
 	{"Subscriptions", []string{"spotify", "netflix", "hulu", "disney", "apple.com/bill", "youtube premium", "prime video", "icloud", "patreon"}},
 	{"Groceries", []string{"grocery", "trader joe", "whole foods", "safeway", "kroger", "costco", "walmart", "aldi", "loblaws", "sobeys", "farmers market"}},
 	{"Coffee", []string{"starbucks", "coffee", "tim hortons", "blue bottle", "cafe"}},
@@ -35,7 +35,7 @@ func Category(description string, amount int64) string {
 			continue
 		}
 		for _, k := range r.keywords {
-			if strings.Contains(d, k) {
+			if hasWord(d, k) {
 				return r.category
 			}
 		}
@@ -46,10 +46,31 @@ func Category(description string, amount int64) string {
 	return "Other"
 }
 
+// hasWord reports whether keyword occurs in d at the start of a word, so
+// "rent" does not match "current". The end is open: "disney" matches
+// "disneyplus". A trailing space in the keyword closes it.
+func hasWord(d, keyword string) bool {
+	for from := 0; ; {
+		i := strings.Index(d[from:], keyword)
+		if i < 0 {
+			return false
+		}
+		i += from
+		if i == 0 || !isAlnum(d[i-1]) {
+			return true
+		}
+		from = i + 1
+	}
+}
+
+func isAlnum(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9'
+}
+
 // Categories is the fixed list every label must come from, with the meaning
 // Claude is given for each.
 var Categories = []struct{ Name, Meaning string }{
-	{"Income", "pay, refunds, interest and other money coming in"},
+	{"Income", "pay, interest and other money coming in, except refunds"},
 	{"Transfer", "moving money between the user's own accounts, credit card payments, savings sweeps"},
 	{"Housing", "rent, mortgage, property tax, HOA"},
 	{"Utilities", "electricity, water, gas, internet, phone"},

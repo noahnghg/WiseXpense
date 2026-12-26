@@ -5,8 +5,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -24,6 +26,7 @@ import (
 	"github.com/noahnghg/WiseXpense/server/internal/insights"
 	"github.com/noahnghg/WiseXpense/server/internal/service"
 	"github.com/noahnghg/WiseXpense/server/internal/store"
+	"github.com/noahnghg/WiseXpense/server/internal/web"
 )
 
 func main() {
@@ -38,7 +41,9 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	addr := env("WISEXPENSE_ADDR", ":50051")
+	// The gRPC API has no login, so it only listens on this machine unless
+	// told otherwise.
+	addr := env("WISEXPENSE_ADDR", "127.0.0.1:50051")
 	dbPath := env("WISEXPENSE_DB", "wisexpense.db")
 	interval, err := time.ParseDuration(env("SYNC_INTERVAL", "6h"))
 	if err != nil {
@@ -93,6 +98,11 @@ func run() error {
 		}
 	}()
 
+	webSrv, err := webServer(ctx, svc, st)
+	if err != nil {
+		return err
+	}
+
 	srv := grpc.NewServer()
 	pb.RegisterWiseXpenseServer(srv, svc)
 	hs := health.NewServer()
@@ -104,13 +114,69 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	failed := make(chan error, 1)
+	if webSrv != nil {
+		go func() {
+			slog.Info("web app listening", "addr", webSrv.Addr)
+			if err := webSrv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+				failed <- err
+				stop()
+			}
+		}()
+	}
 	go func() {
 		<-ctx.Done()
 		slog.Info("shutting down")
+		if webSrv != nil {
+			c, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			webSrv.Shutdown(c)
+		}
 		srv.GracefulStop()
 	}()
 	slog.Info("gRPC listening", "addr", addr, "db", dbPath)
-	return srv.Serve(lis)
+	if err := srv.Serve(lis); err != nil {
+		return err
+	}
+	select {
+	case err := <-failed:
+		return err
+	default:
+		return nil
+	}
+}
+
+// webServer builds the web app, or returns nil when WISEXPENSE_WEB_DIR is
+// unset. It refuses to start without a password rather than run open.
+func webServer(ctx context.Context, svc *service.Service, st *store.Store) (*http.Server, error) {
+	dir := os.Getenv("WISEXPENSE_WEB_DIR")
+	if dir == "" {
+		slog.Info("web app off (no WISEXPENSE_WEB_DIR)")
+		return nil, nil
+	}
+	if os.Getenv("WISEXPENSE_RESET_2FA") == "1" {
+		slog.Warn("two-factor sign-in reset; unset WISEXPENSE_RESET_2FA now")
+		if err := web.ResetTwoFactor(ctx, st); err != nil {
+			return nil, err
+		}
+	}
+	w, err := web.New(svc, st, web.Config{
+		Password:       os.Getenv("WISEXPENSE_PASSWORD"),
+		Insecure:       os.Getenv("WISEXPENSE_INSECURE_HTTP") == "1",
+		ClientIPHeader: os.Getenv("WISEXPENSE_CLIENT_IP_HEADER"),
+		Files:          os.DirFS(dir),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &http.Server{
+		Addr: env("WISEXPENSE_WEB_ADDR", "127.0.0.1:3000"), Handler: w.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      3 * time.Minute, // questions to Claude can take a while
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    32 << 10,
+	}, nil
 }
 
 func syncIfStale(ctx context.Context, svc *service.Service, interval time.Duration) {

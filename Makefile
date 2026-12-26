@@ -26,6 +26,8 @@ proto:
 test:
 	cd server && go test ./...
 
-# Run the server without Docker (reads .env if present)
+# Run everything without Docker (reads .env if present)
 server:
-	cd server && set -a && [ -f ../.env ] && . ../.env; set +a; go run ./cmd/wisexpense-server
+	cd client && npm ci && npm run build
+	cd server && set -a && { [ ! -f ../.env ] || . ../.env; } && set +a && \
+		WISEXPENSE_WEB_DIR=../client/out WISEXPENSE_INSECURE_HTTP=1 go run ./cmd/wisexpense-server
