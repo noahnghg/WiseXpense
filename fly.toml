@@ -1,0 +1,35 @@
+# Hosts the private app on Fly.io. The app name is passed by the Deploy
+# workflow, so it doesn't have to be public.
+primary_region = "yyz" # Toronto
+
+[build]
+
+[env]
+  TZ = "America/Toronto"
+  # Set by Fly's proxy, which is the only way in, so callers can't fake it.
+  WISEXPENSE_CLIENT_IP_HEADER = "Fly-Client-IP"
+
+[mounts]
+  source = "wisexpense_data"
+  destination = "/data"
+  initial_size = "1gb"
+  snapshot_retention = 14 # days of daily backups
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  # Stay on: the server syncs your bank on a timer.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "15s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -84,9 +85,36 @@ CREATE TABLE IF NOT EXISTS merchants (
 CREATE TABLE IF NOT EXISTS settings (
 	key   TEXT PRIMARY KEY,
 	value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS budgets (
+	category TEXT PRIMARY KEY,
+	cap      INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS goals (
+	id          INTEGER PRIMARY KEY,
+	name        TEXT NOT NULL,
+	target      INTEGER NOT NULL,
+	saved       INTEGER NOT NULL DEFAULT 0,
+	account_id  TEXT NOT NULL DEFAULT '',
+	target_date TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS sessions (
+	hash      TEXT PRIMARY KEY,
+	created   INTEGER NOT NULL,
+	last_seen INTEGER NOT NULL
 );`
 
 func Open(path string) (*Store, error) {
+	// Create the file ourselves so only this user can read it; SQLite gives
+	// its -wal and -shm files the same permissions.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	f.Close()
+	if err := os.Chmod(path, 0o600); err != nil {
+		return nil, fmt.Errorf("restrict database permissions: %w", err)
+	}
 	db, err := sql.Open("sqlite", path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, err
@@ -239,7 +267,9 @@ type TxnFilter struct {
 	Until     time.Time // zero = no upper bound
 	AccountID string
 	Category  string
-	Limit     int // 0 = no limit
+	Query     string // text to find in the merchant or raw description
+	Limit     int    // 0 = no limit
+	Offset    int    // only with Limit
 }
 
 func (s *Store) Transactions(ctx context.Context, f TxnFilter) ([]Transaction, error) {
@@ -258,10 +288,14 @@ func (s *Store) Transactions(ctx context.Context, f TxnFilter) ([]Transaction, e
 		q += ` AND lower(category) = ?`
 		args = append(args, strings.ToLower(f.Category))
 	}
+	if f.Query != "" {
+		q += ` AND instr(lower(merchant || ' ' || description), lower(?)) > 0`
+		args = append(args, f.Query)
+	}
 	q += ` ORDER BY posted DESC, id`
 	if f.Limit > 0 {
-		q += ` LIMIT ?`
-		args = append(args, f.Limit)
+		q += ` LIMIT ? OFFSET ?`
+		args = append(args, f.Limit, f.Offset)
 	}
 
 	rows, err := s.db.QueryContext(ctx, q, args...)
@@ -284,7 +318,8 @@ func (s *Store) Transactions(ctx context.Context, f TxnFilter) ([]Transaction, e
 }
 
 // MonthSummary totals one calendar month (in loc). Transfers are excluded
-// from both income and spending.
+// from both income and spending. Money back in a spending category is a
+// refund: it lowers that category instead of counting as income.
 func (s *Store) MonthSummary(ctx context.Context, month time.Time, loc *time.Location) (Summary, error) {
 	start := time.Date(month.Year(), month.Month(), 1, 0, 0, 0, 0, loc)
 	end := start.AddDate(0, 1, 0)
@@ -299,7 +334,7 @@ func (s *Store) MonthSummary(ctx context.Context, month time.Time, loc *time.Loc
 		if t.Category == "Transfer" {
 			continue
 		}
-		if t.Amount > 0 {
+		if t.Amount > 0 && t.Category == "Income" {
 			sum.Income += t.Amount
 			continue
 		}

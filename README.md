@@ -3,65 +3,84 @@
 A personal money manager that reads your spending like a story: what happened,
 why it matters, and the one thing worth doing about it.
 
-It runs **entirely on your own machine** with Docker. There's no hosting, no sign-up
-and no login. Your bank data goes into a SQLite file in a local Docker volume.
+It has one user: you. Run it on your own computer with Docker, or host it
+privately and open it from your phone. Either way it sits behind your password,
+with optional two-factor sign-in, and your bank data stays in a SQLite file
+that only your server can read.
 
 ## What's inside
 
-| Service  | What it is                                                        | URL                      |
-| -------- | ----------------------------------------------------------------- | ------------------------ |
-| `server` | Go gRPC API: syncs your bank via SimpleFIN, stores, summarizes    | `localhost:50051` (gRPC) |
-| `grpcui` | Web UI for calling the API by hand                                | http://localhost:8080    |
-| `web`    | Showcase website (Next.js) with **sample data only**              | http://localhost:3000    |
-| `cli`    | Command-line client for the API (run on demand)                   | —                        |
+One container holds everything:
+
+| Part      | What it is                                                      | Where                                  |
+| --------- | --------------------------------------------------------------- | -------------------------------------- |
+| Web app   | Overview, transactions, budgets, goals, accounts, settings       | http://localhost:3000                  |
+| Server    | Go: syncs your bank via SimpleFIN, stores, summarizes            | same port, under `/api`                |
+| gRPC API  | Used by the `wisexpense` command line. No login, so never public | `localhost:50051`                      |
+| Showcase  | Public marketing pages with **sample data only**                 | [Vercel](https://wisexpense.vercel.app) |
 
 ```
-SimpleFIN Bridge ──► server (Go, gRPC) ──► SQLite (/data volume)
-                         │   ▲
-            Claude API ◄─┘   └── cli · grpcui · grpcurl
+SimpleFIN Bridge ──► server (Go) ──► SQLite (/data volume)
+                       │   ▲
+          Claude API ◄─┘   ├── web app (login)
+                           └── cli (gRPC, local only)
 ```
 
-## Quick start
+## Run it on your computer
 
 You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or Docker Engine with Compose v2).
 
 ```bash
 git clone https://github.com/noahnghg/WiseXpense.git
 cd WiseXpense
-cp .env.example .env      # optional: works without editing it
+cp .env.example .env      # then set WISEXPENSE_PASSWORD in it
 docker compose up -d --build
 ```
 
-Then try it:
+Open http://localhost:3000 and sign in. Until you connect a bank it shows
+generated sample data, so everything works right away.
 
-```bash
-docker compose run --rm cli status
-docker compose run --rm cli insights
-```
+## Hosting it
 
-With no keys set the server runs in **demo mode** on generated sample data, so
-everything works right away. Add your keys (below) to use your real accounts.
+The app needs a small server that stays on and a disk that survives restarts,
+so it can't run on Vercel. `fly.toml` and the **Deploy** workflow set it up on
+[Fly.io](https://fly.io) in Toronto: one small machine (US$2.19 a month in
+Fly's cheapest region, and Toronto may differ) and a 1 GB disk (US$0.15).
 
-## Setting up keys
+1. Create a Fly.io account and add a payment card.
+2. In the Fly dashboard open **Tokens** and create an organization token.
+3. In this repository, go to **Settings → Secrets and variables → Actions** and add:
 
-All settings live in `.env` (copied from `.env.example`). After you edit it, run
-`docker compose up -d` to apply the change.
+   | Secret                | Value                                                              |
+   | --------------------- | ------------------------------------------------------------------ |
+   | `FLY_API_TOKEN`       | the token from step 2                                              |
+   | `FLY_APP_NAME`        | a name nobody else uses, like `wx-7f3k2`; it becomes your address  |
+   | `WISEXPENSE_PASSWORD` | at least 12 characters, ideally from a password manager            |
+   | `ANTHROPIC_API_KEY`   | optional, turns on the Claude features                             |
+
+4. Go to **Actions → Deploy → Run workflow**.
+5. Open `https://<your app name>.fly.dev`, sign in, and in **Settings** turn on
+   two-factor sign-in, then connect your bank.
+
+Run the workflow again to deploy a new version or a changed password. To use
+the command line there: `fly ssh console -a <app> -C "wisexpense status"`.
+
+Any other host that runs a Dockerfile works too. It must terminate https, keep
+`/data` on a permanent disk, run a single instance, and expose only port 3000.
+
+## Setting up
 
 ### 1. Connect your bank (SimpleFIN)
 
-SimpleFIN Bridge gives read-only access to your bank. WiseXpense never sees your
-bank login.
+SimpleFIN Bridge gives read-only access to your bank for US$1.50 a month or
+US$15 a year. WiseXpense never sees your bank login.
 
 1. Go to https://bridge.simplefin.org/simplefin/create, connect your bank, and copy the **Setup Token**.
-2. Paste it into `.env`:
-   ```
-   SIMPLEFIN_SETUP_TOKEN=aHR0cHM6Ly9icmlkZ2Uuc2ltcGxlZmlu...
-   ```
-3. Run `docker compose up -d`. On first start the server swaps the token for a
-   long-lived access URL and saves that in the database. A setup token works only
-   once, so you can clear it from `.env` afterwards.
+2. In WiseXpense open **Settings**, paste it under **Bank connection**, and press **Connect**.
 
-Already have an access URL? Set `SIMPLEFIN_ACCESS_URL` instead.
+The server swaps the token for a long-lived access URL and keeps that in its
+database. A setup token works only once. You can also set
+`SIMPLEFIN_SETUP_TOKEN` or `SIMPLEFIN_ACCESS_URL` in `.env` instead.
 
 > Just want to see live mode? SimpleFIN has a public demo account:
 > `SIMPLEFIN_ACCESS_URL=https://demo:demo@beta-bridge.simplefin.org/simplefin`
@@ -114,11 +133,12 @@ Insights and `ask` send monthly totals and recent transactions.
 | --------------- | --------- | ---------------------------------------------------- |
 | `SYNC_INTERVAL` | `6h`      | How often to pull from SimpleFIN (`0` = on start only) |
 | `TZ`            | UTC       | Your timezone, e.g. `America/Toronto`                |
-| `GRPC_PORT`     | `50051`   | Host port for the API                                |
+| `WEB_PORT`      | `3000`    | Host port for the web app                            |
+| `GRPC_PORT`     | `50051`   | Host port for the gRPC API                           |
 | `GRPCUI_PORT`   | `8080`    | Host port for grpcui                                 |
-| `WEB_PORT`      | `3000`    | Host port for the showcase site                      |
+| `WISEXPENSE_RESET_2FA` | unset | Set to `1` for one restart if you lose your authenticator |
 
-## Using it
+## Using the command line
 
 ```bash
 docker compose run --rm cli status                 # mode, last sync, AI on/off
@@ -138,8 +158,9 @@ docker compose run --rm cli transactions -raw      # show the bank's raw text
 
 `transactions` shows who set each category: `rules`, `claude`, or `user`.
 
-`make cli ARGS="insights"` does the same. You can also open http://localhost:8080
-to browse and call every RPC from the browser, or use
+`make cli ARGS="insights"` does the same. You can also run
+`docker compose --profile tools up -d` and open http://localhost:8080 to call
+every RPC from the browser, or use
 [grpcurl](https://github.com/fullstorydev/grpcurl), since server reflection is on:
 
 ```bash
@@ -159,12 +180,12 @@ docker compose down -v             # stop and delete all local data
 
 ## Developing without Docker
 
-Needs Go 1.26+ and Node 22+.
+Needs Go 1.27+ and Node 22+.
 
 ```bash
-make server                        # runs the Go server on :50051, reading .env
+make server                        # builds the web app, runs everything on :3000, reading .env
 cd server && go run ./cmd/wisexpense status
-cd client && npm install && npm run dev   # showcase site on :3000
+cd client && npm install && npm run dev   # showcase pages only; the app needs the server
 make test                          # Go tests
 make proto                         # regenerate Go code after editing the .proto
                                    # (needs protoc, protoc-gen-go, protoc-gen-go-grpc)
@@ -177,24 +198,39 @@ proto/          gRPC API definition
 server/         Go module
   cmd/wisexpense-server/   the gRPC server
   cmd/wisexpense/          the CLI
+  internal/web/            web app API, sign-in, sessions, two-factor
   internal/simplefin/      SimpleFIN Bridge client
   internal/store/          SQLite storage
   internal/enrich/         description cleanup, label cache, recurring charges
   internal/insights/       Claude calls (labelling, insights, ask) and rule insights
   internal/demo/           sample data for demo mode
   gen/                     generated protobuf code
-client/         Next.js showcase site (static sample data)
+client/         Next.js, exported to plain files
+  app/app/                 the private web app
+  app/, app/dashboard/     public showcase (sample data)
 ```
 
-## Security note
+## Security
 
-There's no login, so the ports bind to `127.0.0.1` only. Don't expose them to
-a network. The SimpleFIN access URL is stored in the SQLite database in the
-`wisexpense-data` volume. Treat that volume like a password.
+- **Sign-in:** one password (12+ characters; the server won't start without it)
+  and optional authenticator codes, each usable once. Five wrong attempts block
+  that address for 15 minutes.
+- **Sessions:** random tokens in `HttpOnly`, `Secure`, `SameSite=Strict` cookies.
+  The database keeps only a keyed hash. They end after 30 days, after 7 days
+  unused, on sign-out, or when the password changes.
+- **Browser:** a strict Content-Security-Policy with no third-party code, and
+  requests from other sites are refused.
+- **Bank access is read-only.** SimpleFIN cannot move money. If you ever suspect
+  a leak, disable the app in SimpleFIN Bridge and change your password.
+- **The database is the crown jewel.** It holds your transactions and the
+  SimpleFIN access URL, readable by the server process only, and is not
+  separately encrypted. Treat the volume, and its backups, like a password.
+- **The gRPC API has no login.** It listens on localhost unless you change
+  `WISEXPENSE_ADDR`. Don't expose it.
 
 ## Stack
 
-Go · gRPC · SQLite · SimpleFIN · Claude API · Docker Compose · Next.js (showcase)
+Go · gRPC · SQLite · SimpleFIN · Claude API · Docker · Next.js
 
 ## License
 

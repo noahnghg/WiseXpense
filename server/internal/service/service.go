@@ -3,6 +3,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -41,7 +42,9 @@ type Service struct {
 	loc    *time.Location
 	now    func() time.Time
 
-	syncMu    sync.Mutex
+	syncMu sync.Mutex
+
+	urlMu     sync.RWMutex
 	accessURL string
 
 	enricher *enrich.Enricher
@@ -74,21 +77,54 @@ func New(ctx context.Context, st *store.Store, claude *insights.Claude, cfg Conf
 	case saved != "":
 		s.accessURL = saved
 	case cfg.SetupToken != "":
-		slog.Info("claiming SimpleFIN setup token")
-		url, err := simplefin.Claim(ctx, cfg.SetupToken)
-		if err != nil {
-			return nil, err
+		// A bad token must not stop the server: a new one can be entered in
+		// the web app.
+		if err := s.Connect(ctx, cfg.SetupToken); err != nil {
+			slog.Error("SimpleFIN connection failed; continuing without it", "err", err)
 		}
-		if err := st.SetSetting(ctx, keyAccessURL, url); err != nil {
-			return nil, err
-		}
-		slog.Info("SimpleFIN connected; access URL saved, setup token is no longer needed")
-		s.accessURL = url
 	}
 	return s, nil
 }
 
-func (s *Service) Live() bool { return s.accessURL != "" }
+// Connect claims a SimpleFIN setup token and saves the access URL it yields.
+func (s *Service) Connect(ctx context.Context, setupToken string) error {
+	url, err := simplefin.Claim(ctx, setupToken)
+	if err != nil {
+		return err
+	}
+	if err := s.store.SetSetting(ctx, keyAccessURL, url); err != nil {
+		return err
+	}
+	s.urlMu.Lock()
+	s.accessURL = url
+	s.urlMu.Unlock()
+	slog.Info("SimpleFIN connected; access URL saved, setup token is no longer needed")
+	return nil
+}
+
+func (s *Service) url() string {
+	s.urlMu.RLock()
+	defer s.urlMu.RUnlock()
+	return s.accessURL
+}
+
+func (s *Service) Live() bool { return s.url() != "" }
+
+// Months summarizes the last n calendar months, oldest first, ending with
+// the current one.
+func (s *Service) Months(ctx context.Context, n int) ([]store.Summary, error) {
+	now := s.now().In(s.loc)
+	first := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, s.loc)
+	out := make([]store.Summary, 0, n)
+	for i := n - 1; i >= 0; i-- {
+		sum, err := s.store.MonthSummary(ctx, first.AddDate(0, -i, 0), s.loc)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sum)
+	}
+	return out, nil
+}
 
 // backfill gives transactions saved by older versions a merchant key.
 func (s *Service) backfill(ctx context.Context) error {
@@ -181,6 +217,11 @@ func (s *Service) DoSync(ctx context.Context, days int) (*pb.SyncResponse, error
 	now := s.now()
 	resp := &pb.SyncResponse{}
 	if !s.Live() {
+		// SimpleFIN only goes back 90 days, so older real history could never
+		// be fetched again if sample data overwrote it.
+		if mode, _ := s.store.Setting(ctx, keyDataMode); mode == "live" {
+			return nil, errors.New("this database holds real bank data but no SimpleFIN connection is set; reconnect instead of loading sample data")
+		}
 		accounts, txns := demo.Data(now.In(s.loc))
 		if err := s.store.Replace(ctx, accounts, txns); err != nil {
 			return nil, err
@@ -191,7 +232,7 @@ func (s *Service) DoSync(ctx context.Context, days int) (*pb.SyncResponse, error
 		if days <= 0 {
 			days = s.syncWindow(ctx, now)
 		}
-		set, err := simplefin.Fetch(ctx, s.accessURL, now.AddDate(0, 0, -days))
+		set, err := simplefin.Fetch(ctx, s.url(), now.AddDate(0, 0, -days))
 		if err != nil {
 			return nil, err
 		}
@@ -393,7 +434,11 @@ func (s *Service) GetInsights(ctx context.Context, _ *pb.GetInsightsRequest) (*p
 		}
 		list, src := insights.Rules(snap), "rules"
 		if s.claude != nil {
-			if ai, err := s.claude.Insights(ctx, snap); err != nil {
+			// Finish even if the caller leaves: the answer is paid for, and
+			// the fallback would otherwise stay cached until the next sync.
+			aiCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+			defer cancel()
+			if ai, err := s.claude.Insights(aiCtx, snap); err != nil {
 				slog.Warn("claude insights failed, using rules", "err", err)
 			} else if len(ai) > 0 {
 				list, src = ai, "claude"

@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -28,8 +29,8 @@ func Claim(ctx context.Context, setupToken string) (string, error) {
 		return "", fmt.Errorf("setup token is not valid base64: %w", err)
 	}
 	claimURL := strings.TrimSpace(string(raw))
-	if _, err := url.ParseRequestURI(claimURL); err != nil {
-		return "", fmt.Errorf("setup token does not decode to a URL")
+	if u, err := url.ParseRequestURI(claimURL); err != nil || u.Scheme != "https" || u.Host == "" {
+		return "", fmt.Errorf("setup token does not decode to an https URL")
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, claimURL, nil)
@@ -39,14 +40,40 @@ func Claim(ctx context.Context, setupToken string) (string, error) {
 	req.Header.Set("Content-Length", "0")
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("claim setup token: %w", err)
+		return "", fmt.Errorf("claim setup token: %w", withoutURL(err))
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("claim setup token: %s (a setup token can only be claimed once)", resp.Status)
 	}
-	return strings.TrimSpace(string(body)), nil
+	accessURL := strings.TrimSpace(string(body))
+	if _, err := parseAccessURL(accessURL); err != nil {
+		return "", err
+	}
+	return accessURL, nil
+}
+
+// withoutURL drops the URL net/http puts in its errors: a claim URL is a
+// credential and must not reach the logs.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
+}
+
+// parseAccessURL insists on https, since the URL carries a password.
+func parseAccessURL(s string) (*url.URL, error) {
+	u, err := url.Parse(s)
+	if err != nil || u.User == nil || u.Host == "" {
+		return nil, errors.New("access URL is malformed")
+	}
+	if u.Scheme != "https" {
+		return nil, errors.New("access URL must use https")
+	}
+	return u, nil
 }
 
 type Org struct {
@@ -81,9 +108,9 @@ type AccountSet struct {
 
 // Fetch returns all accounts with transactions posted since start.
 func Fetch(ctx context.Context, accessURL string, start time.Time) (*AccountSet, error) {
-	u, err := url.Parse(accessURL)
-	if err != nil || u.User == nil {
-		return nil, fmt.Errorf("access URL is malformed")
+	u, err := parseAccessURL(accessURL)
+	if err != nil {
+		return nil, err
 	}
 	user := u.User.Username()
 	pass, _ := u.User.Password()
@@ -100,7 +127,7 @@ func Fetch(ctx context.Context, accessURL string, start time.Time) (*AccountSet,
 	req.SetBasicAuth(user, pass)
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetch accounts: %w", err)
+		return nil, fmt.Errorf("fetch accounts: %w", withoutURL(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusForbidden {

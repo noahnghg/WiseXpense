@@ -1,0 +1,64 @@
+# Creates or updates your private WiseXpense on Fly.io. Run it from the
+# Actions tab. See "Hosting it" in the README for the secrets it needs.
+name: Deploy
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: deploy
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      # A secret so that this public repository's logs don't show your address.
+      APP: ${{ secrets.FLY_APP_NAME }}
+      WISEXPENSE_PASSWORD: ${{ secrets.WISEXPENSE_PASSWORD }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      ORG: ${{ vars.FLY_ORG || 'personal' }}
+    steps:
+      - name: Check the secrets
+        run: |
+          ok=1
+          for name in FLY_API_TOKEN APP WISEXPENSE_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing repository secret: ${name/#APP/FLY_APP_NAME}"
+              ok=0
+            fi
+          done
+          if [ "${#WISEXPENSE_PASSWORD}" -lt 12 ]; then
+            echo "::error::WISEXPENSE_PASSWORD must be at least 12 characters"
+            ok=0
+          fi
+          [ "$ok" = 1 ]
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: superfly/flyctl-actions/setup-flyctl@1.5
+
+      - name: Create the app if it doesn't exist
+        run: flyctl status --app "$APP" >/dev/null 2>&1 || flyctl apps create "$APP" --org "$ORG"
+
+      - name: Send the secrets to Fly
+        run: |
+          {
+            printf 'WISEXPENSE_PASSWORD=%s\n' "$WISEXPENSE_PASSWORD"
+            if [ -n "$ANTHROPIC_API_KEY" ]; then printf 'ANTHROPIC_API_KEY=%s\n' "$ANTHROPIC_API_KEY"; fi
+          } | flyctl secrets import --stage --app "$APP"
+
+      # One machine only: the database is a file on its disk.
+      - name: Deploy
+        run: flyctl deploy --app "$APP" --remote-only --ha=false
+
+      - name: Check that it answers and is locked
+        run: |
+          curl -fsS --retry 12 --retry-delay 10 --retry-all-errors "https://$APP.fly.dev/healthz"
+          code=$(curl -s -o /dev/null -w '%{http_code}' "https://$APP.fly.dev/api/overview")
+          echo "Without signing in, /api/overview answers $code (expected 401)"
+          [ "$code" = 401 ]

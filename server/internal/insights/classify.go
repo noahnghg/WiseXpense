@@ -28,7 +28,8 @@ For each item return:
 - category: exactly one from the list below.
 - confidence: 0 to 1. Below 0.5 means you are guessing; the app then keeps its own rule-based category.
 
-The sign of the amount matters: money in is usually Income or Transfer, never a spending category.
+The sign of the amount matters: money in is usually Income or Transfer. The exception is a refund from a shop or
+service, which keeps the category the purchase would have.
 Payments to a credit card and moves between the user's own accounts are Transfer.
 
 Categories:
