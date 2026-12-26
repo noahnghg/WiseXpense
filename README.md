@@ -180,7 +180,7 @@ docker compose down -v             # stop and delete all local data
 
 ## Developing without Docker
 
-Needs Go 1.26+ and Node 22+.
+Needs Go 1.27+ and Node 22+.
 
 ```bash
 make server                        # builds the web app, runs everything on :3000, reading .env
